@@ -1,0 +1,138 @@
+name: Build TWRP (SM-R940 / fresh6bl)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: twrp-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install build dependencies
+        run: |
+          set -e
+          sudo apt-get update
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y --no-install-recommends \
+            git git-lfs curl wget ca-certificates zip unzip tar bc bison flex gperf \
+            build-essential gcc-multilib g++-multilib libc6-dev libc6-dev-i386 \
+            libncurses-dev zlib1g-dev libxml2-utils xsltproc libgl1-mesa-dev \
+            libssl-dev lz4 squashfs-tools ccache python3 python-is-python3 fontconfig
+          for p in lib32z1 lib32z1-dev lib32z-dev lib32ncurses-dev lib32ncurses6 \
+                   lib32readline-dev lib32readline8 lib32tinfo6 lib32stdc++-dev \
+                   pngcrush imagemagick schedtool lzop qemu-user-static liblzma-dev \
+                   lib32gcc-s1 libc6-i386; do
+            sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "optional package skipped: $p"
+          done
+
+      - name: Install OpenJDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '11'
+
+      - name: Install repo tool
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Set swap space
+        uses: pierotofy/set-swap-space@master
+        continue-on-error: true
+        with:
+          swap-size-gb: 12
+
+      - name: Init and sync TWRP minimal manifest (twrp-12.1)
+        run: |
+          set -e
+          mkdir -p workspace
+          cd workspace
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
+          repo sync -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: Copy device tree
+        run: |
+          set -e
+          cp -a "$GITHUB_WORKSPACE/device/samsung/fresh6bl" workspace/device/samsung/fresh6bl
+          ls -la workspace/device/samsung/fresh6bl workspace/device/samsung/fresh6bl/prebuilt
+
+      - name: Build recovery image
+        run: |
+          set -e -o pipefail
+          cd workspace
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch twrp_fresh6bl-eng
+          mka recoveryimage -j$(nproc --all) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Package artifacts
+        if: success()
+        run: |
+          set -e
+          PRODUCT_OUT="workspace/out/target/product/fresh6bl"
+          ls -la "$PRODUCT_OUT" | head -50
+          file "$PRODUCT_OUT/recovery.img"
+          mkdir -p artifacts
+          cp "$PRODUCT_OUT/recovery.img" artifacts/recovery.img
+          cd artifacts
+          tar -cf twrp-fresh6bl-odin.tar recovery.img
+          sha256sum recovery.img twrp-fresh6bl-odin.tar > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -la
+
+      - name: Upload artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-fresh6bl
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success()
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: TWRP fresh6bl build ${{ github.run_number }}
+          body: |
+            TWRP для Galaxy Watch6 44mm (SM-R940 / fresh6bl).
+            База: twrp-12.1 minimal manifest, сток R940XXS2CZF5 (2026-07).
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
