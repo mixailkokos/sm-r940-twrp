@@ -78,6 +78,7 @@ jobs:
       - name: Copy device tree
         run: |
           set -e
+          mkdir -p workspace/device/samsung
           cp -a "$GITHUB_WORKSPACE/device/samsung/fresh6bl" workspace/device/samsung/fresh6bl
           ls -la workspace/device/samsung/fresh6bl workspace/device/samsung/fresh6bl/prebuilt
 
