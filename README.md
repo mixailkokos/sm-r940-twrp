@@ -10,3 +10,4 @@
 - Workflow: `.github/workflows/build.yml` (`lunch twrp_fresh6bl-eng && mka recoveryimage`).
 
 Результат сборки: `recovery.img` и `twrp-fresh6bl-odin.tar` (для Odin, слот AP).
+Это вайбкод я пидор
